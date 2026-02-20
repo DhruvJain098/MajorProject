@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+python-multipart
+requests
+python-dotenv
+pymysql
+python-jose[cryptography]
+passlib[bcrypt]
+pdfplumber
+python-docx
+scikit-learn
+supabase
+sentence-transformers
+numpy

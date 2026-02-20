@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LexAI | Chat</title>
+    <link rel="stylesheet" href="css/style.css?v=5">
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+
+<body>
+
+    <div class="chat-layout">
+        <!-- ─── Sidebar ─── -->
+        <aside class="sidebar">
+            <div class="sidebar-top">
+                <div class="sidebar-logo">
+                    <span class="logo-icon">⚖</span>
+                    Lex<span>AI</span>
+                </div>
+            </div>
+
+            <button class="btn-new-chat" onclick="startNewChat()">
+                <i data-lucide="plus"></i> New Chat
+            </button>
+
+            <div class="sidebar-section">
+                <p class="section-label">Chat History</p>
+                <ul class="history-list" id="historyList"></ul>
+            </div>
+
+            <div class="sidebar-bottom">
+                <div class="user-profile">
+                    <div class="user-avatar" id="userAvatar">U</div>
+                    <div class="user-info">
+                        <span class="user-name" id="userName">User</span>
+                        <span class="user-role" id="userRole">Legal Workspace</span>
+                    </div>
+                    <button class="btn-logout" onclick="handleSignOut()" title="Sign Out">
+                        <i data-lucide="log-out"></i>
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- ─── Main Content ─── -->
+        <main class="main-content">
+
+            <!-- ─── Welcome (no active chat) ─── -->
+            <div id="welcomeSection" class="welcome-section">
+                <div class="welcome-glow"></div>
+                <div class="welcome-icon">
+                    <i data-lucide="scale"></i>
+                </div>
+                <h1>Welcome to <span>LexAI</span></h1>
+                <p class="welcome-subtitle">Your intelligent legal research assistant. Upload documents, ask questions,
+                    and get AI-powered legal insights.</p>
+
+                <div class="welcome-cards">
+                    <div class="welcome-card">
+                        <div class="wcard-icon"><i data-lucide="file-text"></i></div>
+                        <h3>Document Analysis</h3>
+                        <p>Upload contracts, agreements, or legal documents for instant analysis</p>
+                    </div>
+                    <div class="welcome-card">
+                        <div class="wcard-icon"><i data-lucide="message-square-text"></i></div>
+                        <h3>Legal Q&A</h3>
+                        <p>Ask questions about clauses, risks, and legal implications</p>
+                    </div>
+                    <div class="welcome-card">
+                        <div class="wcard-icon"><i data-lucide="shield-check"></i></div>
+                        <h3>Risk Detection</h3>
+                        <p>Identify potential risks and ambiguous language in your documents</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ─── Chat Messages ─── -->
+            <div id="chatSection" class="chat-section" style="display: none;">
+                <div class="chat-messages" id="chatBox"></div>
+            </div>
+
+            <!-- ─── Chat Input (always visible) ─── -->
+            <div class="chat-input-area">
+                <div class="chat-input-wrapper">
+                    <button class="input-action" onclick="document.getElementById('chatUpload').click()"
+                        title="Attach document">
+                        <i data-lucide="paperclip"></i>
+                    </button>
+                    <input type="file" id="chatUpload" hidden onchange="handleFileUpload(this)">
+                    <input type="text" id="chatInput" placeholder="Ask about clauses, risks, or legal questions..."
+                        onkeydown="if(event.key==='Enter') sendMessage()">
+                    <button class="btn-send" onclick="sendMessage()" title="Send message">
+                        <i data-lucide="arrow-up"></i>
+                    </button>
+                </div>
+                <p class="input-disclaimer">LexAI may generate inaccurate information. Always verify with professional
+                    legal counsel.</p>
+            </div>
+        </main>
+    </div>
+
+    <script src="js/api.js"></script>
+    <script src="js/app.js"></script>
+</body>
+
+</html>
