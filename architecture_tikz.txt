@@ -1,0 +1,77 @@
+% To use this diagram, make sure to add this package to your preamble:
+% \usepackage{tikz}
+% \usetikzlibrary{shapes.geometric, arrows, positioning, fit, backgrounds}
+
+% Replace the \begin{figure} block for architecture_placeholder.png with this code:
+
+\begin{figure*}[htbp] % Use figure* for a two-column wide image if needed, or figure for single column
+\centering
+\begin{tikzpicture}[
+    node distance=1.5cm and 2cm,
+    font=\sffamily\small,
+    % Define styles
+    block/.style={rectangle, draw, rounded corners, minimum width=3cm, minimum height=1cm, text centered, fill=blue!10},
+    db/.style={cylinder, draw, shape border rotate=90, aspect=0.25, minimum width=2.5cm, minimum height=1.5cm, text centered, fill=orange!10},
+    model/.style={rectangle, draw, rounded corners, minimum width=3cm, minimum height=1cm, text centered, fill=green!10},
+    arrow/.style={thick,->,>=stealth},
+    line/.style={thick,-},
+    group/.style={draw, dashed, inner sep=10pt, rounded corners, fill=gray!5}
+]
+
+% Nodes
+
+% Frontend Layer
+\node [block] (ui) {Frontend (HTML/JS/CSS)};
+\node [block, right=of ui] (user) {User Uploads/Queries};
+
+% Backend Layer
+\node [block, below=2cm of ui] (api) {FastAPI Server};
+\node [block, right=of api] (auth) {Auth (JWT/bcrypt)};
+
+\node [block, below=1cm of api] (ingest) {Document Ingestion (Parsers)};
+\node [block, below=0.5cm of ingest] (anon) {Anonymizer (Legal-BERT)};
+
+% Splitting paths
+\node [block, below left=1.5cm and -1cm of anon] (extract) {Clause Extraction (RoBERTa)};
+\node [block, below right=1.5cm and -1cm of anon] (chunk) {Chunking \& Embedding};
+
+% RAG Path
+\node [model, below=1cm of chunk] (embed_model) {SentenceTransformer};
+\node [db, below=1cm of embed_model] (vector_db) {Supabase (pgvector)};
+\node [block, left=of vector_db] (retrieve) {TF-IDF Re-ranking};
+\node [model, left=of retrieve] (llm) {Ollama (LLaMA-3)};
+
+% Relational DB
+\node [db, right=of ingest] (mysql) {MySQL Database};
+
+% Groups
+\begin{scope}[on background layer]
+    \node [group, fit=(api)(auth)(ingest)(anon), label=above:{\textbf{Backend Process Area}}] (backend_group) {};
+    \node [group, fit=(extract)(chunk)(embed_model)(retrieve)(llm), label=above:{\textbf{Model \& AI Layer}}] (ai_group) {};
+\end{scope}
+
+% Edges
+\draw [arrow] (user) -- (ui);
+\draw [arrow] (ui) -- node[anchor=east] {API Calls} (api);
+\draw [arrow] (api) -- (auth);
+\draw [arrow] (api) -- (ingest);
+\draw [arrow] (api) -| (mysql);
+\draw [arrow] (ingest) -- (anon);
+
+\draw [arrow] (anon) -- (extract);
+\draw [arrow] (anon) -- (chunk);
+
+\draw [arrow] (extract) -- +(-4,0) |- node[anchor=south, near end] {Extracted Clauses} (ui);
+
+\draw [arrow] (chunk) -- (embed_model);
+\draw [arrow] (embed_model) -- (vector_db);
+
+\draw [arrow] (vector_db) -- (retrieve);
+\draw [arrow] (retrieve) -- (llm);
+
+\draw [arrow] (llm) -- +(0,4) -| node[anchor=south, near end] {Generated Answers} (ui);
+
+\end{tikzpicture}
+\caption{System Architecture Flowchart of LexAI. The diagram illustrates the data flow from document upload and querying at the frontend through FastAPI backend processing, anonymization, and subsequent branching into the parallel clause extraction and RAG pipelines.}
+\label{fig:arch_flowchart}
+\end{figure*}

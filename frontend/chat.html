@@ -78,7 +78,35 @@
 
             <!-- ─── Chat Messages ─── -->
             <div id="chatSection" class="chat-section" style="display: none;">
-                <div class="chat-messages" id="chatBox"></div>
+                <!-- Tab Bar -->
+                <div class="view-tabs" id="viewTabs">
+                    <button class="view-tab active" data-tab="chat" onclick="switchTab('chat')">
+                        <i data-lucide="message-square"></i> Chat
+                    </button>
+                    <button class="view-tab" data-tab="clauses" onclick="switchTab('clauses')">
+                        <i data-lucide="file-search"></i> Clauses
+                        <span class="clause-badge" id="clauseBadge" style="display:none;">0</span>
+                    </button>
+                </div>
+
+                <!-- Chat Panel -->
+                <div id="chatPanel" class="tab-panel active">
+                    <div class="chat-messages" id="chatBox"></div>
+                </div>
+
+                <!-- Clauses Panel -->
+                <div id="clausesPanel" class="tab-panel" style="display:none;">
+                    <div class="clauses-header">
+                        <h2><i data-lucide="scale"></i> Extracted Clauses</h2>
+                        <span class="clause-count" id="clauseCount">Loading...</span>
+                    </div>
+                    <div class="clauses-list" id="clausesList">
+                        <div class="clauses-empty" id="clausesEmpty">
+                            <i data-lucide="file-search"></i>
+                            <p>No clauses extracted yet. Upload a legal document to begin analysis.</p>
+                        </div>
+                    </div>
+                </div>
             </div>
 
             <!-- ─── Chat Input (always visible) ─── -->

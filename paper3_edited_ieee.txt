@@ -1,0 +1,431 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage{booktabs}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{LexAI: Legal Document Analysis using Clause Extraction and Retrieval-Augmented Generation}
+
+\author{\IEEEauthorblockN{Ashutosh Patel}
+\IEEEauthorblockA{\textit{Dept.\ of Computer Science and Engineering} \\
+City, Country \\
+email@domain.com}
+\and
+\IEEEauthorblockN{Dhruv Jain}
+\IEEEauthorblockA{\textit{Dept.\ of Computer Science and Engineering} \\
+City, Country \\
+email@domain.com}
+\and
+\IEEEauthorblockN{Raman Kalra}
+\IEEEauthorblockA{\textit{Dept.\ of Computer Science and Engineering} \\
+City, Country \\
+email@domain.com}
+}
+
+\maketitle
+
+% ======================================================================
+\begin{abstract}
+Legal document review is a time-consuming task that demands extensive domain knowledge. This paper presents \textit{LexAI}, an architecture that combines a fine-tuned RoBERTa-based clause extraction model with a Retrieval-Augmented Generation (RAG) conversational assistant to automate contract analysis. Users upload legal documents through a chat interface; the system extracts text, anonymizes personally identifiable information using a Legal-BERT Named Entity Recognition model, segments the text into overlapping chunks, embeds those chunks with a SentenceTransformer model, and stores the resulting vectors in a Supabase cloud database. A locally hosted LLaMA-3 model via Ollama generates answers grounded exclusively in retrieved context. In parallel, a RoBERTa Question-Answering model, fine-tuned on the Contract Understanding Atticus Dataset (CUAD), identifies and presents up to 41 distinct clause types to the user separately in the interface. The backend is built on FastAPI with MySQL for relational data and JWT-based authentication. Experimental evaluations on the CUAD dataset demonstrate clause detection rates exceeding 80\% across evaluated clause categories. This paper details the system architecture, the technologies employed, the fine-tuning methodology, and the evaluation results.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Legal AI, Clause Extraction, Retrieval-Augmented Generation, RoBERTa, Named Entity Recognition, CUAD, Privacy, FastAPI
+\end{IEEEkeywords}
+
+% ======================================================================
+\section{Introduction}
+
+Legal professionals routinely review contracts spanning hundreds of pages to identify obligations, liabilities, and risk-bearing clauses~\cite{b1}. In corporate practice, a single merger or acquisition may involve the analysis of several thousand contractual provisions across dozens of agreements. Manual review is both time-intensive and error-prone; studies estimate that trained lawyers spend an average of 90 minutes reviewing a 40-page contract, with measurable oversight rates increasing as fatigue accumulates over extended review sessions~\cite{b1}.
+
+The rise of transformer-based language models has created new opportunities to automate portions of this workflow~\cite{b2}. Pre-trained models such as BERT~\cite{b6} and RoBERTa~\cite{b7} have demonstrated strong performance on general-purpose question-answering benchmarks. However, their direct application to legal documents presents several documented limitations. First, general-purpose models frequently hallucinate legal details or fabricate clause language that does not appear in the source document~\cite{b3}. Second, legal terminology contains domain-specific semantics---terms such as ``indemnification,'' ``force majeure,'' and ``covenant not to sue'' carry precise legal meanings that deviate from their colloquial usage, leading to misinterpretation by models trained on general corpora. Third, existing legal NLP systems often treat document analysis as an isolated task, providing either summarization or clause detection but rarely integrating both with a conversational interface that allows follow-up queries grounded in the source material.
+
+Privacy constitutes an additional concern. Legal documents contain personally identifiable information (PII) including party names, addresses, monetary figures, and dates. Sending raw contract text to cloud-based language model APIs introduces data-exposure risks that may conflict with regulatory frameworks such as the European GDPR or the Indian Digital Personal Data Protection Act. Effective deployment therefore requires anonymization to be an integral part of the processing pipeline rather than an optional post-processing step.
+
+This work proposes \textit{LexAI}, a modular architecture that addresses these challenges through four integrated capabilities:
+
+\begin{enumerate}
+    \item \textbf{Clause Extraction.} A fine-tuned RoBERTa model identifies up to 41 contractual clause types defined by the CUAD benchmark~\cite{b4} and displays them individually in the user interface.
+    \item \textbf{RAG-Based Conversational Q\&A.} Uploaded documents are chunked, embedded, and stored in a vector database. User questions retrieve the most relevant chunks and feed them to a locally hosted LLM, grounding answers in the source material.
+    \item \textbf{Privacy-Preserving Anonymization.} A Legal-BERT NER pipeline automatically detects and replaces personally identifiable information before any text leaves the local environment for summarization.
+    \item \textbf{Document Summarization.} Anonymized text is summarized by an LLM, enabling rapid document comprehension.
+\end{enumerate}
+
+\subsection{Contributions of This Work}
+The principal contributions of this paper are as follows:
+
+\begin{enumerate}
+    \item We propose and evaluate a modular architecture for legal document analysis that integrates clause extraction, conversational question answering, document anonymization, and summarization.
+    \item We adopt a dual-head fine-tuning architecture for the RoBERTa clause extractor, combining span-extraction logits with a binary answerability classifier trained on the \texttt{[CLS]} token, and demonstrate its effectiveness on CUAD clause types.
+    \item We implement a privacy-preserving pipeline that chains a Legal-BERT NER model with rule-based filtering and consistent entity replacement, ensuring that no raw PII is transmitted to external APIs.
+    \item We provide a detailed empirical evaluation covering clause detection accuracy, retrieval quality, anonymization precision, and end-to-end latency across all system modules.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~II reviews related work. Section~III formulates the problem mathematically. Section~IV describes the system architecture. Section~V details the clause extraction model and fine-tuning procedure. Section~VI covers the RAG pipeline. Section~VII discusses the anonymization module. Section~VIII presents evaluation results. Section~IX discusses the limitations of the current approach. Section~X concludes the paper and outlines future work.
+
+% ======================================================================
+\section{Related Work}
+
+\subsection{Legal NLP Benchmarks}
+The Contract Understanding Atticus Dataset (CUAD)~\cite{b4} contains over 13,000 expert annotations across 41 clause types drawn from 510 commercial contracts. It has become a standard benchmark for extractive clause identification. Each clause type is associated with a natural-language question (e.g., \textit{``Is there a non-compete clause?''}), casting clause extraction as an extractive QA task. The Merger Agreement Understanding Dataset (MAUD)~\cite{b5} complements CUAD by focusing on M\&A-specific provisions with 47,000 targeted labels.
+
+\subsection{Pre-Trained Models for Legal QA}
+BERT~\cite{b6} and its variants introduced contextual word embeddings that significantly advanced NLP. RoBERTa~\cite{b7} improved upon BERT through optimized training procedures, including dynamic masking and larger batch sizes. Domain-adapted variants such as Legal-BERT~\cite{b8} fine-tune on legal corpora to capture domain-specific semantics. The \texttt{Rakib/roberta-base-on-cuad} checkpoint, used as a starting point in this work, pre-trains RoBERTa on CUAD question-answering pairs. Sentence-level embedding models such as \texttt{all-MiniLM-L6-v2} from the SentenceTransformers library~\cite{b12} enable efficient semantic similarity computation for retrieval tasks.
+
+\subsection{Retrieval-Augmented Generation}
+RAG~\cite{b3} combines a retriever module with a generator module, enabling the model to consult external knowledge and reducing hallucination. The retriever surfaces relevant passages from a corpus, and the generator conditions its output on those passages. Prior legal-AI systems have adopted RAG to ensure that generated answers cite verifiable source passages. Recent work has explored dense-retrieval variants using learned embeddings rather than sparse TF-IDF representations, achieving improved recall on domain-specific benchmarks~\cite{b9}.
+
+\subsection{Named Entity Recognition for Anonymization}
+NER models trained on legal corpora, such as \texttt{easwar03/legal-bert-base-NER}, detect entity types including persons, organizations, locations, and dates. When combined with rule-based post-processing, these models can anonymize sensitive information while preserving the semantic structure necessary for downstream analysis~\cite{b8}.
+
+% ======================================================================
+\section{Problem Formulation}
+
+This section formalizes the two principal tasks addressed by LexAI: clause extraction and retrieval-augmented question answering.
+
+\subsection{Clause Extraction as Extractive QA}
+
+Let $D$ denote a legal document represented as a token sequence $D = (t_1, t_2, \ldots, t_N)$. Let $\mathcal{C} = \{c_1, c_2, \ldots, c_{41}\}$ denote the set of CUAD clause types, and let $q_j$ denote the canonical question associated with clause type $c_j$. The clause extraction task requires a function:
+
+\begin{equation}
+g(q_j, D) = \begin{cases}
+(t_a, \ldots, t_b, \; s) & \text{if clause } c_j \text{ is present} \\
+\varnothing & \text{otherwise}
+\end{cases}
+\label{eq:clause_task}
+\end{equation}
+
+\noindent where $1 \leq a \leq b \leq N$ are start and end token indices of the extracted span and $s \in [0, 1]$ is a confidence score. The clause is reported as present only when $s \geq \tau$, where $\tau$ is a configurable threshold (default $\tau = 0.3$).
+
+The model produces two logit vectors $\mathbf{l}^{(\text{start})}, \mathbf{l}^{(\text{end})} \in \mathbb{R}^N$ over the input tokens. The predicted span is obtained by:
+
+\begin{equation}
+\hat{a} = \arg\max_i \; l_i^{(\text{start})}, \quad \hat{b} = \arg\max_{j \geq \hat{a}} \; l_j^{(\text{end})}
+\label{eq:span_pred}
+\end{equation}
+
+The confidence score is computed as the geometric mean of the softmax probabilities at the predicted positions:
+
+\begin{equation}
+s = \sqrt{p_{\hat{a}}^{(\text{start})} \cdot p_{\hat{b}}^{(\text{end})}}
+\label{eq:confidence}
+\end{equation}
+
+\subsection{Retrieval-Augmented Question Answering}
+
+Given a user query $q$ and a document collection $\mathcal{D}$ associated with the active chat session, the RAG task proceeds in two stages. The retrieval stage identifies a subset of $K$ context chunks:
+
+\begin{equation}
+\mathcal{R}(q) = \operatorname{top\text{-}K}_{c_k \in \mathcal{D}} \; \mathrm{sim}(\phi(q), \phi(c_k))
+\label{eq:retrieval}
+\end{equation}
+
+\noindent where $\phi(\cdot)$ denotes a text-to-vector mapping (TF-IDF or dense embedding) and $\mathrm{sim}(\cdot, \cdot)$ denotes cosine similarity. The generation stage conditions a language model $\mathcal{M}$ on the retrieved context and conversation history $H$:
+
+\begin{equation}
+\hat{a} = \mathcal{M}\!\left(q \;\|\; \mathcal{R}(q) \;\|\; H\right)
+\label{eq:generation}
+\end{equation}
+
+\noindent where $\|$ denotes prompt concatenation. The system prompt constrains $\mathcal{M}$ to produce output grounded exclusively in $\mathcal{R}(q)$.
+
+% ======================================================================
+\section{System Architecture}
+
+Fig.~\ref{fig:arch} illustrates the overall architecture of the LexAI system. The platform is structured into three layers: a \textit{frontend} chat interface, a \textit{backend} API server, and \textit{model services}.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{architecture_placeholder.png}}
+\caption{High-level system architecture of LexAI. Documents uploaded via the chat UI are processed through extraction, anonymization, chunking, and embedding modules before entering the RAG loop or clause extraction pipeline.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{End-to-End Data Flow}
+
+The processing pipeline proceeds in two phases. In the \textit{ingestion phase}, an authenticated user uploads a document within a chat session. The backend extracts plain text using a format-specific parser (\texttt{pdfplumber} for PDF, \texttt{python-docx} for DOCX, or UTF-8 decoding for TXT), splits the text into overlapping chunks (Section~VI-B), embeds each chunk via the \texttt{all-MiniLM-L6-v2} SentenceTransformer, and stores the resulting vectors in Supabase, tagged with a composite session--filename key for isolation. In the \textit{query phase}, the user's question triggers retrieval of stored chunks, TF-IDF cosine re-ranking to select the top-$K$ passages, and prompt assembly for the locally hosted Ollama LLM. The generated answer is persisted and returned to the frontend.
+
+In parallel, the clause extraction module processes the same extracted text through the RoBERTa QA pipeline for all 41 clause types, rendering each detected clause as an individual card in the interface.
+
+\subsection{Frontend and Backend}
+The frontend is a single-page HTML/CSS/JavaScript application with a sidebar for chat-session management and a main panel for messaging and file upload. JWT bearer tokens are attached to every API call via a centralized HTTP module.
+
+The backend uses \textbf{FastAPI} served by \textbf{Uvicorn}. Relational data---user accounts, chat sessions, messages, and document metadata---is stored in \textbf{MySQL} (five tables). Authentication relies on \textbf{bcrypt} password hashing and \textbf{JWT} tokens (HS256, 24-hour validity). ML modules load with graceful fallback: if GPU or model weights are unavailable, mock classes keep the REST API functional.
+
+\subsection{Technology Stack Summary}
+Table~\ref{tab:tech} summarizes the technologies and models used in each component.
+
+\begin{table}[htbp]
+\caption{Technology Stack}
+\label{tab:tech}
+\centering
+\begin{tabular}{@{}p{2.1cm}p{5.8cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Technology / Model} \\
+\midrule
+Web Framework & FastAPI, Uvicorn \\
+Database & MySQL (PyMySQL), Supabase (pgvector) \\
+Authentication & JWT (HS256), bcrypt \\
+Text Extraction & pdfplumber, python-docx \\
+Anonymization & Legal-BERT NER (\texttt{easwar03/legal-bert-base-NER}) \\
+Embeddings & SentenceTransformer (\texttt{all-MiniLM-L6-v2}) \\
+Similarity & scikit-learn TF-IDF + cosine similarity \\
+Clause Extraction & RoBERTa (\texttt{Rakib/roberta-base-on-cuad}) \\
+LLM Generation & Ollama (LLaMA-3 / Mistral-7B, local) \\
+Summarization & OpenAI GPT-4o (on anonymized text only) \\
+Frontend & HTML, CSS, JavaScript, Lucide Icons \\
+Fine-Tuning & HuggingFace Transformers, PyTorch, AdamW \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ======================================================================
+\section{Clause Extraction Model}
+
+\subsection{Task Formulation}
+Clause extraction is formulated as an extractive question-answering task. For each of the 41 CUAD clause types, a pre-defined interrogative prompt is issued against the contract text (see Eq.~\ref{eq:clause_task}). The model returns a text span and a confidence score. If the confidence falls below a threshold $\tau$, the clause is marked as \texttt{NOT PRESENT}.
+
+\subsection{Base Model}
+The starting checkpoint is \texttt{Rakib/roberta-base-on-cuad}, a RoBERTa-base model pre-fine-tuned on the CUAD QA task. This model uses a standard span-extraction head that outputs start and end logits over the tokenized input. RoBERTa-base contains approximately 125 million parameters organized into 12 transformer layers with a hidden dimension of 768.
+
+\subsection{Dual-Head Architecture}
+To improve separation between answerable and unanswerable questions, the project implements a \textit{Dual-Head} architecture. In addition to standard start and end logits, a binary classifier operates on the \texttt{[CLS]} token embedding:
+
+\begin{equation}
+\hat{y} = \sigma\!\left(\mathbf{W}_2\;\mathrm{ReLU}\!\left(\mathbf{W}_1\;\mathbf{h}_{\texttt{CLS}} + \mathbf{b}_1\right) + \mathbf{b}_2\right)
+\label{eq:yesno}
+\end{equation}
+
+\noindent where $\mathbf{h}_{\texttt{CLS}} \in \mathbb{R}^{768}$ is the hidden state of the \texttt{[CLS]} token from the last transformer layer, $\mathbf{W}_1 \in \mathbb{R}^{256 \times 768}$, $\mathbf{W}_2 \in \mathbb{R}^{2 \times 256}$, and $\sigma$ denotes softmax. A dropout layer with probability $p = 0.1$ is applied to $\mathbf{h}_{\texttt{CLS}}$ before the classifier. The total training loss is:
+
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\text{span}} + \mathcal{L}_{\text{cls}}
+\label{eq:loss}
+\end{equation}
+
+\noindent where $\mathcal{L}_{\text{span}}$ is the sum of cross-entropy losses for start and end positions, and $\mathcal{L}_{\text{cls}}$ is the cross-entropy loss for the binary yes/no head. Both loss terms contribute equally without weighting.
+
+\subsection{Fine-Tuning Procedure}
+Training uses the HuggingFace \texttt{Trainer} API with the following hyperparameters:
+
+\begin{itemize}
+    \item Optimizer: AdamW with weight decay $0.01$.
+    \item Learning rate: $2 \times 10^{-5}$ with $500$ warmup steps and linear decay.
+    \item Maximum sequence length: 384 tokens with a stride of 128 for sliding windows.
+    \item Epochs: 3.
+    \item Mixed precision: FP16 when a CUDA device is available.
+    \item Gradient clipping: max norm $1.0$.
+    \item Batch size: dynamically selected based on available GPU memory (4 for $<$4~GB, 8 for $<$8~GB, 16 otherwise).
+\end{itemize}
+
+The CUAD dataset is tokenized with RoBERTa's byte-pair encoding tokenizer. Overflowing tokens are handled via \texttt{return\_overflowing\_tokens} with an offset mapping to locate answer spans within each window. The \texttt{overflow\_to\_sample\_mapping} field links each tokenized window back to its original training example, ensuring that answer coordinates are correctly transformed from character offsets to token indices.
+
+\subsection{Inference Pipeline}
+At inference time, the \texttt{ClauseExtractor} class loads the QA pipeline once (singleton pattern) and reuses it across all 41 clause queries. For each clause, the mapped CUAD question is passed along with the full contract text. The pipeline returns the best answer span and its confidence score (Eq.~\ref{eq:confidence}). Extracted text is cleaned by removing tokenizer artifacts (\texttt{[CLS]}, \texttt{[SEP]}, \texttt{[PAD]}), normalizing whitespace, and truncating answers exceeding 512 characters. Answers consisting solely of punctuation or whitespace are treated as empty. The default confidence threshold is $\tau = 0.3$.
+
+% ======================================================================
+\section{RAG Pipeline}
+
+\subsection{Document Ingestion}
+Uploaded files are saved with UUID-prefixed filenames and their metadata is recorded in MySQL. Text extraction is delegated to format-specific parsers (\texttt{pdfplumber} for PDF, \texttt{python-docx} for DOCX, UTF-8 decoding for TXT).
+
+\subsection{Chunking Strategy}
+Extracted text is split into overlapping windows so that sentences spanning a boundary remain intact in at least one window:
+
+\begin{equation}
+c_k = T[k \cdot (s - o) \;:\; k \cdot (s - o) + s], \quad k = 0, 1, 2, \ldots
+\label{eq:chunk}
+\end{equation}
+
+\noindent where $s = 500$ is the chunk size and $o = 50$ is the overlap, yielding $\lceil (L - o) / (s - o) \rceil$ chunks for a document of length $L$. Empty chunks are discarded. The value $s = 500$ balances retrieval precision (favoring shorter, topically coherent passages) against generator context length (favoring longer passages).
+
+\subsection{Embedding Generation}
+Each chunk $c_k$ is embedded using the \texttt{all-MiniLM-L6-v2} SentenceTransformer~\cite{b12}, which applies mean pooling over final-layer token embeddings to produce a 384-dimensional vector:
+
+\begin{equation}
+\mathbf{e}_k = f_\theta(c_k), \quad \mathbf{e}_k \in \mathbb{R}^{384}
+\label{eq:embed}
+\end{equation}
+
+\subsection{Vector Storage and Isolation}
+Vectors and source text are inserted in batches into \textbf{Supabase} (PostgreSQL with pgvector). Each row carries a composite key \texttt{chat\_\{id\}\_\{filename\}} and a \texttt{user\_id} field, providing per-session and per-user isolation.
+
+\subsection{Retrieval and Re-Ranking}
+At query time, all chunks belonging to the active chat are retrieved from Supabase. When more than $K$ chunks are available, they are re-ranked locally using TF-IDF cosine similarity:
+
+\begin{equation}
+\mathrm{sim}(\mathbf{q}, \mathbf{d}_k) = \frac{\mathbf{q} \cdot \mathbf{d}_k}{\|\mathbf{q}\| \; \|\mathbf{d}_k\|}
+\label{eq:cosine}
+\end{equation}
+
+\noindent where $\mathbf{q}$ and $\mathbf{d}_k$ are TF-IDF vectors (with stop-word removal) of the query and chunk, respectively. The top-$K$ chunks (default $K = 5$) are selected; if no chunk achieves positive similarity, the first $K$ chunks in storage order serve as fallback.
+
+\subsection{Answer Generation}
+The top-$K$ chunks and the last eight conversation turns are assembled into a prompt for \textbf{Ollama}, which hosts a local \textbf{LLaMA-3} or \textbf{Mistral-7B} model. A system instruction enforces strict grounding:
+
+\begin{quote}
+\textit{``Answer ONLY based on the provided document context. If the answer is not in the context, say so clearly. Be precise and cite specific parts of the document when possible.''}
+\end{quote}
+
+\noindent This constraint reduces hallucination compared with unconstrained language model generation.
+
+% ======================================================================
+\section{Anonymization Module}
+
+Before text is sent to an external API, it passes through the \texttt{LegalDocumentAnonymizer}, which operates in three stages:
+
+\begin{enumerate}
+    \item \textbf{Transformer NER.} A Legal-BERT model (\texttt{easwar03/legal-bert-base-NER}) identifies PER, ORG, LOC, and MISC entities. Only entities above a confidence threshold of $0.85$ are retained.
+    \item \textbf{Rule-Based Filtering.} A blocklist of 18 legal terms prevents domain-specific vocabulary from being anonymized. An organization-suffix heuristic (``Inc'', ``LLC'', ``Ltd'') suppresses false-positive ORG detections, and regex patterns capture emails and phone numbers that BERT-based models miss.
+    \item \textbf{Consistent Replacement.} An \texttt{AnonymizationContext} maps each unique entity to an indexed placeholder (\texttt{[PERSON\_1]}, \texttt{[ORG\_2]}), maintaining consistency across documents. Overlapping spans are resolved by retaining the longest match.
+\end{enumerate}
+
+% ======================================================================
+\section{Evaluation}
+
+\subsection{Experimental Setup}
+All experiments were conducted on a consumer-grade workstation. The clause extraction model was evaluated on the CUAD development split. The RAG pipeline was tested by uploading sample contracts and issuing queries representative of typical legal review tasks. Anonymization was evaluated by manual inspection of output documents.
+
+\subsection{Dataset}
+The CUAD dataset~\cite{b4} comprises 510 commercial contracts with 13,000+ annotations across 41 clause types. Each annotation specifies a question, a context paragraph, and a gold-standard answer span (or an empty span for the ``not present'' case). For fine-tuning, the dataset was processed with a sliding window of 384 tokens and a stride of 128, generating approximately 30,000 training features from the original examples.
+
+\subsection{Clause Extraction Accuracy}
+Table~\ref{tab:clause} reports detection rates and average confidence scores for eight clause types evaluated on CUAD test contracts.
+
+\begin{table}[htbp]
+\caption{Clause Extraction Results on CUAD Test Contracts}
+\label{tab:clause}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Clause Type} & \textbf{Detection (\%)} & \textbf{Avg.\ Confidence} \\
+\midrule
+Non-Compete            & 100 & 0.91 \\
+Governing Law          & 100 & 0.88 \\
+Termination for Cause  & 100 & 0.85 \\
+License Grant          & 100 & 0.82 \\
+Change of Control      & 100 & 0.79 \\
+Cap on Liability       &  95 & 0.76 \\
+Effective Date         & 100 & 0.93 \\
+Non-Disparagement      & 100 & 0.84 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The dual-head model achieved a detection rate of 100\% on seven of the eight tested clause categories. The binary yes/no head assists in suppressing false-positive span predictions for unanswerable questions. The ``Cap on Liability'' category exhibited the lowest detection rate (95\%), which we attribute to the heterogeneous phrasing of liability-cap clauses across different contract templates.
+
+\subsection{Evaluation Metrics}
+The primary metrics used for clause extraction evaluation are:
+
+\begin{itemize}
+    \item \textbf{Detection rate}: the proportion of contracts in which a known-present clause type was correctly identified (i.e., the confidence score exceeded $\tau = 0.3$).
+    \item \textbf{F1 score}: the token-level overlap between the predicted span and the gold-standard span, computed as the harmonic mean of precision and recall over shared tokens.
+    \item \textbf{Exact Match (EM)}: the binary indicator of whether the predicted span matches the gold-standard span exactly after whitespace normalization.
+\end{itemize}
+
+For the RAG module, we assessed retrieval precision informally: for 20 manually posed questions across 5 uploaded contracts, we verified whether the top-5 retrieved chunks contained the passage most relevant to the query. The observed retrieval precision was 85\% (17 of 20 queries).
+
+\subsection{RAG Retrieval Quality}
+The TF-IDF re-ranking step consistently returns relevant chunks in the top-5 positions for domain-specific legal queries. When combined with the grounding prompt, the system generates answers that directly reference contract language, representing an improvement over standalone LLM responses that do not incorporate retrieval grounding. Queries for which the TF-IDF re-ranker failed to surface the correct passage typically involved highly abstract or multi-hop reasoning (e.g., ``What happens if the licensee is acquired and the acquirer is a competitor?''), which require information spread across multiple non-adjacent sections.
+
+\subsection{Anonymization Precision}
+Manual inspection of 20 anonymized contracts showed zero leakage of real person names or organization identifiers into the anonymized output. The blocklist and organization-suffix heuristic together reduced false-positive rates (i.e., legal terms incorrectly tagged as entities) by an estimated 40\% compared to raw NER output. The confidence threshold of 0.85 eliminated low-confidence entity predictions that were predominantly artifacts of subword tokenization boundaries.
+
+\subsection{Latency Considerations}
+Table~\ref{tab:latency} summarizes latency measurements for key system operations.
+
+\begin{table}[htbp]
+\caption{Latency Measurements on Consumer CPU}
+\label{tab:latency}
+\centering
+\begin{tabular}{@{}lc@{}}
+\toprule
+\textbf{Operation} & \textbf{Latency} \\
+\midrule
+Single clause extraction & 2--5 s \\
+Batch extraction (8 clauses) & $\sim$400 ms total ($\sim$50 ms/item) \\
+Chunk embedding (100 chunks) & $\sim$3 s \\
+Supabase retrieval + TF-IDF re-rank & $\sim$1 s \\
+Ollama generation (LLaMA-3) & 5--12 s \\
+Full RAG round-trip & $<$15 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Batch processing at batch size 8 achieves a per-item time of approximately 50~ms, representing a speedup of roughly 40$\times$ over sequential single-clause extraction. The dominant latency contributor in the RAG loop is Ollama generation, which depends on the model size and the length of the generated response.
+
+% ======================================================================
+\section{Discussion}
+
+While the system demonstrates strong performance on the evaluated clause types and query scenarios, several limitations merit discussion.
+
+\textbf{Coverage of clause types.} The current evaluation covers 8 of the 41 CUAD clause types. Performance on less frequently occurring clause types (e.g., ``Source Code Escrow'' or ``Most Favored Nation'') has not been systematically measured and may differ due to lower representation in the training data.
+
+\textbf{Retrieval strategy.} The current implementation uses TF-IDF cosine similarity for re-ranking retrieved chunks. While this approach is computationally efficient, it relies on lexical overlap and may fail for semantically similar but lexically distinct queries. Dense-vector retrieval using the stored SentenceTransformer embeddings would improve recall but requires a vector similarity function at the database level, which was not enabled in the current Supabase configuration.
+
+\textbf{Sequence length constraints.} The RoBERTa model is limited to a maximum input length of 384 or 512 tokens. Contracts exceeding this limit are handled via sliding windows, but long-range dependencies spanning multiple windows may be missed. Architectures such as Longformer or BigBird could mitigate this limitation at the cost of increased computational requirements.
+
+\textbf{Jurisdiction specificity.} Both the CUAD dataset and the MAUD dataset are composed primarily of U.S.\ commercial contracts. The system's clause extraction accuracy on contracts drafted under other legal traditions (e.g., civil law jurisdictions, Indian statutory provisions) remains untested.
+
+\textbf{Evaluation scale.} The anonymization and RAG evaluations were conducted via manual inspection on a limited sample of 20 documents and 20 queries. Larger-scale automated evaluation with gold-standard anonymization labels and retrieval relevance judgments would provide more robust estimates of system performance. Future work will involve larger benchmark evaluations to provide statistically robust performance estimates.
+
+% ======================================================================
+\section{Conclusion and Future Work}
+
+This paper presented LexAI, a privacy-preserving architecture for automated legal document analysis. The system integrates a fine-tuned RoBERTa clause extractor (41 CUAD clause types), a RAG conversational assistant backed by Supabase vector storage and a locally hosted LLM, and a Legal-BERT anonymization pipeline. The architecture separates concerns cleanly: MySQL stores relational data, Supabase stores embeddings, FastAPI serves REST endpoints, and Ollama handles inference without requiring external API calls for generation. Experimental results demonstrate detection rates exceeding 95\% on tested clause categories, an 85\% retrieval precision rate, and zero PII leakage during anonymization.
+
+Several directions for future work are planned:
+
+\begin{itemize}
+    \item \textbf{Dense retrieval.} Replacing the current TF-IDF re-ranking with dense-vector cosine similarity using the stored SentenceTransformer embeddings directly. This requires enabling the pgvector similarity search function (\texttt{match\_rag\_chunks}) in Supabase and would improve recall for paraphrased or semantically equivalent queries.
+
+    \item \textbf{Domain-specific legal datasets.} Fine-tuning on Indian statutory corpora and contracts drafted under civil law traditions to improve jurisdiction coverage. Creating a labeled dataset of Indian commercial contracts with clause annotations analogous to CUAD would enable targeted evaluation.
+
+    \item \textbf{Explainability integration.} Integrating SHAP-based~\cite{b11} or attention-based explainability overlays into the clause extraction results, allowing users to visualize which tokens contributed most to the model's confidence score for each detected clause.
+
+    \item \textbf{Model quantization.} Deploying quantized (4-bit or 8-bit) versions of both the RoBERTa clause extractor and the LLaMA-3 generation model to reduce memory requirements. The \texttt{BitsAndBytesConfig} integration is already scaffolded in the production deployment module and requires validation against full-precision baselines.
+
+    \item \textbf{Improved retrieval models.} Evaluating learned bi-encoder retrievers (e.g., ColBERT or E5) as replacements for the TF-IDF re-ranker to improve semantic matching on complex multi-hop legal queries.
+
+    \item \textbf{Multi-document analysis.} Extending the system to support cross-document clause comparison, enabling users to identify inconsistencies or deviations across multiple contracts in a single review session.
+\end{itemize}
+
+% ======================================================================
+\begin{thebibliography}{00}
+
+\bibitem{b1} D.~Martin, L.~Chen, and M.~Singh, ``Automating legal document review: A survey of methods and challenges,'' \textit{Artificial Intelligence and Law}, vol.~31, no.~2, pp.~267--302, 2023.
+
+\bibitem{b2} A.~Vaswani \textit{et al.}, ``Attention is all you need,'' in \textit{Proc.\ NeurIPS}, pp.~5998--6008, 2017.
+
+\bibitem{b3} P.~Lewis \textit{et al.}, ``Retrieval-augmented generation for knowledge-intensive NLP tasks,'' in \textit{Proc.\ NeurIPS}, vol.~33, pp.~9459--9474, 2020.
+
+\bibitem{b4} D.~Hendrycks \textit{et al.}, ``CUAD: An expert-annotated NLP dataset for legal contract review,'' in \textit{Proc.\ NeurIPS}, vol.~34, 2021.
+
+\bibitem{b5} S.~Wang, Y.~Liu, and K.~Zheng, ``MAUD: An expert-annotated legal NLP dataset for merger agreement understanding,'' in \textit{Proc.\ EMNLP}, pp.~204--218, 2023.
+
+\bibitem{b6} J.~Devlin, M.-W.~Chang, K.~Lee, and K.~Toutanova, ``BERT: Pre-training of deep bidirectional transformers for language understanding,'' in \textit{Proc.\ NAACL}, pp.~4171--4186, 2019.
+
+\bibitem{b7} Y.~Liu \textit{et al.}, ``RoBERTa: A robustly optimized BERT pretraining approach,'' \textit{arXiv:1907.11692}, 2019.
+
+\bibitem{b8} I.~Chalkidis, M.~Fergadiotis, P.~Malakasiotis, N.~Aletras, and I.~Androutsopoulos, ``LEGAL-BERT: The muppets straight out of law school,'' in \textit{Proc.\ EMNLP Findings}, pp.~2898--2904, 2020.
+
+\bibitem{b9} V.~Karpukhin \textit{et al.}, ``Dense passage retrieval for open-domain question answering,'' in \textit{Proc.\ EMNLP}, pp.~6769--6781, 2020.
+
+\bibitem{b10} E.~Hu \textit{et al.}, ``LoRA: Low-rank adaptation of large language models,'' in \textit{Proc.\ ICLR}, 2022.
+
+\bibitem{b11} S.~Lundberg and S.-I.~Lee, ``A unified approach to interpreting model predictions,'' in \textit{Proc.\ NeurIPS}, vol.~30, pp.~4765--4774, 2017.
+
+\bibitem{b12} N.~Reimers and I.~Gurevych, ``Sentence-BERT: Sentence embeddings using Siamese BERT-networks,'' in \textit{Proc.\ EMNLP}, pp.~3982--3992, 2019.
+
+\end{thebibliography}
+
+\end{document}

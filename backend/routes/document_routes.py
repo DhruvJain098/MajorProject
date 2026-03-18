@@ -72,6 +72,17 @@ def upload_document(
             conn.commit()
             print(f"[RAG] Document #{doc_id} fully processed — chunks in Supabase")
 
+            # ── CLAUSE EXTRACTION (async background thread) ──
+            import threading
+            from clause_service import run_clause_extraction
+            thread = threading.Thread(
+                target=run_clause_extraction,
+                args=(raw_text, doc_id, chat_id, user_id),
+                daemon=True,
+            )
+            thread.start()
+            print(f"[CLAUSE] Background extraction started for doc #{doc_id}")
+
             # Add a system message about the successful processing
             cursor.execute(
                 "INSERT INTO messages (chat_id, role, content) VALUES (%s, %s, %s)",

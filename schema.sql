@@ -57,3 +57,19 @@ CREATE TABLE IF NOT EXISTS document_chunks (
     FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
     FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
 );
+
+-- Document clauses table (CUAD clause extraction results)
+CREATE TABLE IF NOT EXISTS document_clauses (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    document_id INT NOT NULL,
+    chat_id INT NOT NULL,
+    user_id INT NOT NULL,
+    clause_name VARCHAR(255) NOT NULL,
+    status ENUM('PRESENT', 'NOT PRESENT') NOT NULL,
+    extracted_text TEXT,
+    confidence FLOAT DEFAULT 0.0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE,
+    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

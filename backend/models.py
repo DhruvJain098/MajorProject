@@ -74,6 +74,18 @@ class DocumentResponse(BaseModel):
     status: str
 
 
+# ────────────────────────── Clauses ──────────────────────────
+
+class ClauseResponse(BaseModel):
+    id: int
+    document_id: int
+    clause_name: str
+    status: str
+    extracted_text: Optional[str] = None
+    confidence: float
+    created_at: datetime
+
+
 # ────────────────────────── RAG Response ──────────────────────────
 
 class SendMessageResponse(BaseModel):
