@@ -162,3 +162,13 @@ async function apiUploadDocument(chatId, file) {
 async function apiGetChatDocuments(chatId) {
     return fetchAPI(`/documents/chat/${chatId}`);
 }
+
+// ─────────────────────── Clause API ───────────────────────
+
+async function apiGetDocumentClauses(docId) {
+    return fetchAPI(`/clauses/document/${docId}`);
+}
+
+async function apiGetChatClauses(chatId) {
+    return fetchAPI(`/clauses/chat/${chatId}`);
+}

@@ -185,7 +185,25 @@ async function selectChat(chatId, liElement) {
     document.getElementById("welcomeSection").style.display = "none";
     document.getElementById("chatSection").style.display = "flex";
 
+    // Reset to chat tab
+    switchTab("chat");
+
     await loadMessages(chatId);
+
+    // Load clause badge count (non-blocking)
+    try {
+        const clauses = await apiGetChatClauses(chatId);
+        const present = clauses.filter((c) => c.status === "PRESENT");
+        const badge = document.getElementById("clauseBadge");
+        if (present.length > 0) {
+            badge.textContent = present.length;
+            badge.style.display = "inline-flex";
+        } else {
+            badge.style.display = "none";
+        }
+    } catch {
+        document.getElementById("clauseBadge").style.display = "none";
+    }
 }
 
 async function loadMessages(chatId) {
@@ -366,6 +384,9 @@ async function handleFileUpload(input) {
         removeThinking(thinkingEl);
         // Reload messages to show the AI processing confirmation
         await loadMessages(currentChatId);
+
+        // Start polling for clause extraction results (runs async in background)
+        startClausePolling(currentChatId);
     } catch (err) {
         removeThinking(thinkingEl);
         appendMessage("ai", `Upload failed: ${err.message}`);
@@ -396,5 +417,170 @@ async function startNewChat() {
         if (allItems.length > 0) allItems[0].classList.add("active");
     } catch (err) {
         console.error("Failed to create new chat:", err);
+    }
+}
+
+// ─────────────── Tab Switching ───────────────
+function switchTab(tabName) {
+    // Update tab buttons
+    document.querySelectorAll(".view-tab").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.tab === tabName);
+    });
+
+    // Toggle panels
+    const chatPanel = document.getElementById("chatPanel");
+    const clausesPanel = document.getElementById("clausesPanel");
+
+    if (tabName === "chat") {
+        chatPanel.style.display = "flex";
+        clausesPanel.style.display = "none";
+    } else {
+        chatPanel.style.display = "none";
+        clausesPanel.style.display = "flex";
+        if (currentChatId) loadClauses(currentChatId);
+    }
+
+    // Re-render Lucide icons for newly visible elements
+    lucide.createIcons();
+}
+
+// ─────────────── Clause Loading & Rendering ───────────────
+let clausePollingTimer = null;
+
+async function loadClauses(chatId) {
+    const clausesList = document.getElementById("clausesList");
+    const clauseCount = document.getElementById("clauseCount");
+    const clausesEmpty = document.getElementById("clausesEmpty");
+
+    try {
+        const clauses = await apiGetChatClauses(chatId);
+
+        if (!clauses || clauses.length === 0) {
+            clausesEmpty.style.display = "flex";
+            clauseCount.textContent = "No clauses found";
+            return;
+        }
+
+        clausesEmpty.style.display = "none";
+
+        const present = clauses.filter((c) => c.status === "PRESENT");
+        const notPresent = clauses.filter((c) => c.status !== "PRESENT");
+        clauseCount.textContent = `${present.length} found / ${clauses.length} analyzed`;
+
+        // Update badge
+        const badge = document.getElementById("clauseBadge");
+        if (present.length > 0) {
+            badge.textContent = present.length;
+            badge.style.display = "inline-flex";
+        }
+
+        // Build clause cards
+        clausesList.innerHTML = "";
+
+        // Present clauses first
+        if (present.length > 0) {
+            const presentHeader = document.createElement("div");
+            presentHeader.className = "clause-section-header present";
+            presentHeader.innerHTML = `<i data-lucide="check-circle-2"></i> Clauses Found (${present.length})`;
+            clausesList.appendChild(presentHeader);
+
+            present.forEach((clause) => clausesList.appendChild(renderClauseCard(clause)));
+        }
+
+        // Not-present clauses
+        if (notPresent.length > 0) {
+            const absentHeader = document.createElement("div");
+            absentHeader.className = "clause-section-header absent";
+            absentHeader.innerHTML = `<i data-lucide="x-circle"></i> Not Found (${notPresent.length})`;
+            clausesList.appendChild(absentHeader);
+
+            notPresent.forEach((clause) => clausesList.appendChild(renderClauseCard(clause)));
+        }
+
+        lucide.createIcons();
+    } catch (err) {
+        console.error("Failed to load clauses:", err);
+        clauseCount.textContent = "Error loading clauses";
+    }
+}
+
+function renderClauseCard(clause) {
+    const card = document.createElement("div");
+    card.className = `clause-card ${clause.status === "PRESENT" ? "present" : "absent"}`;
+
+    const confidencePercent = Math.round(clause.confidence * 100);
+
+    card.innerHTML = `
+        <div class="clause-card-header">
+            <span class="clause-name">${clause.clause_name}</span>
+            <span class="clause-status ${clause.status === "PRESENT" ? "present" : "absent"}">
+                ${clause.status === "PRESENT" ? "✓ Present" : "— Not Found"}
+            </span>
+        </div>
+        <div class="clause-confidence">
+            <span class="confidence-label">Confidence</span>
+            <div class="confidence-bar-track">
+                <div class="confidence-bar-fill ${clause.status === "PRESENT" ? "present" : "absent"}"
+                     style="width: ${confidencePercent}%"></div>
+            </div>
+            <span class="confidence-value">${confidencePercent}%</span>
+        </div>
+        ${clause.status === "PRESENT" && clause.extracted_text ? `
+            <div class="clause-text">
+                <span class="clause-text-label">Extracted Text</span>
+                <p>${escapeHtml(clause.extracted_text)}</p>
+            </div>
+        ` : ""}
+    `;
+
+    return card;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+// ─────────────── Clause Polling (after upload) ───────────────
+function startClausePolling(chatId) {
+    stopClausePolling();
+    let attempts = 0;
+    const maxAttempts = 60; // 5 minutes max
+
+    clausePollingTimer = setInterval(async () => {
+        attempts++;
+        try {
+            const clauses = await apiGetChatClauses(chatId);
+            if (clauses && clauses.length > 0) {
+                // Clauses are ready — update badge and stop polling
+                const present = clauses.filter((c) => c.status === "PRESENT");
+                const badge = document.getElementById("clauseBadge");
+                if (present.length > 0) {
+                    badge.textContent = present.length;
+                    badge.style.display = "inline-flex";
+                }
+                stopClausePolling();
+
+                // If user is on clauses tab, refresh
+                const clausesPanel = document.getElementById("clausesPanel");
+                if (clausesPanel && clausesPanel.style.display !== "none") {
+                    loadClauses(chatId);
+                }
+            }
+        } catch (err) {
+            console.debug("Clause polling:", err.message);
+        }
+
+        if (attempts >= maxAttempts) {
+            stopClausePolling();
+        }
+    }, 5000); // Poll every 5 seconds
+}
+
+function stopClausePolling() {
+    if (clausePollingTimer) {
+        clearInterval(clausePollingTimer);
+        clausePollingTimer = null;
     }
 }

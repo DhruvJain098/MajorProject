@@ -12,3 +12,8 @@ scikit-learn
 supabase
 sentence-transformers
 numpy
+transformers<5.0.0
+torch
+openai
+tiktoken
+bcrypt<4.0.0

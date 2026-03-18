@@ -18,6 +18,7 @@ from database import init_pool
 from routes.auth_routes import router as auth_router
 from routes.chat_routes import router as chat_router
 from routes.document_routes import router as doc_router
+from routes.clause_routes import router as clause_router
 
 # ML Modules (Soft Dependency)
 try:
@@ -57,6 +58,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(chat_router)
 app.include_router(doc_router)
+app.include_router(clause_router)
 
 # ────────────────────────── Static Files ──────────────────────────
 # Serve frontend assets (css/, js/, assets/) from the frontend directory
