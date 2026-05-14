@@ -12,6 +12,7 @@ scikit-learn
 supabase
 sentence-transformers
 numpy
+nltk>=3.8
 transformers<5.0.0
 torch
 openai

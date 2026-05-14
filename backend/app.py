@@ -1,3 +1,4 @@
+import log_config  # Must be first - configures logging for all modules
 import uuid
 import os
 from typing import List

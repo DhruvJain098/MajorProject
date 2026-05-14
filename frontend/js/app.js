@@ -213,6 +213,9 @@ async function loadMessages(chatId) {
     try {
         const messages = await apiGetMessages(chatId);
 
+        // Guard against race condition: user switched chats while fetching
+        if (currentChatId !== chatId) return;
+
         if (messages.length === 0) {
             appendMessage("ai", "This is a new chat. Upload a document or ask a question to begin.");
             return;
@@ -402,22 +405,26 @@ async function startNewChat() {
         return;
     }
 
-    try {
-        const chat = await apiCreateChat();
-        currentChatId = chat.id;
-        await loadChatHistory();
+    // Reset state
+    currentChatId = null;
+    
+    // Clear UI
+    document.getElementById("chatBox").innerHTML = "";
+    document.getElementById("clausesList").innerHTML = "";
+    document.getElementById("clauseCount").textContent = "Loading...";
+    document.getElementById("clauseBadge").style.display = "none";
+    document.getElementById("chatInput").value = "";
 
-        // Show welcome again
-        document.getElementById("welcomeSection").style.display = "flex";
-        document.getElementById("chatSection").style.display = "none";
+    // Show welcome section
+    document.getElementById("welcomeSection").style.display = "flex";
+    document.getElementById("chatSection").style.display = "none";
 
-        // Highlight new chat
-        const allItems = document.querySelectorAll("#historyList li");
-        allItems.forEach((li) => li.classList.remove("active"));
-        if (allItems.length > 0) allItems[0].classList.add("active");
-    } catch (err) {
-        console.error("Failed to create new chat:", err);
-    }
+    // Unhighlight sidebar history
+    const allItems = document.querySelectorAll("#historyList li");
+    allItems.forEach((li) => li.classList.remove("active"));
+    
+    // Reset tabs
+    switchTab("chat");
 }
 
 // ─────────────── Tab Switching ───────────────
@@ -455,9 +462,14 @@ async function loadClauses(chatId) {
     try {
         const clauses = await apiGetChatClauses(chatId);
 
+        // Guard against race condition: user switched chats while fetching
+        if (currentChatId !== chatId) return;
+
         if (!clauses || clauses.length === 0) {
+            clausesList.innerHTML = "";
             clausesEmpty.style.display = "flex";
             clauseCount.textContent = "No clauses found";
+            document.getElementById("clauseBadge").style.display = "none";
             return;
         }
 
@@ -553,19 +565,22 @@ function startClausePolling(chatId) {
         try {
             const clauses = await apiGetChatClauses(chatId);
             if (clauses && clauses.length > 0) {
-                // Clauses are ready — update badge and stop polling
-                const present = clauses.filter((c) => c.status === "PRESENT");
-                const badge = document.getElementById("clauseBadge");
-                if (present.length > 0) {
-                    badge.textContent = present.length;
-                    badge.style.display = "inline-flex";
-                }
                 stopClausePolling();
 
-                // If user is on clauses tab, refresh
-                const clausesPanel = document.getElementById("clausesPanel");
-                if (clausesPanel && clausesPanel.style.display !== "none") {
-                    loadClauses(chatId);
+                // Only update DOM if the user is still viewing the chat we were polling for
+                if (currentChatId === chatId) {
+                    const present = clauses.filter((c) => c.status === "PRESENT");
+                    const badge = document.getElementById("clauseBadge");
+                    if (present.length > 0) {
+                        badge.textContent = present.length;
+                        badge.style.display = "inline-flex";
+                    }
+                    
+                    // If user is on clauses tab, refresh
+                    const clausesPanel = document.getElementById("clausesPanel");
+                    if (clausesPanel && clausesPanel.style.display !== "none") {
+                        loadClauses(chatId);
+                    }
                 }
             }
         } catch (err) {

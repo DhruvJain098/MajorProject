@@ -26,9 +26,8 @@ except (ImportError, OSError):
 
 from transformers import pipeline, AutoTokenizer, AutoModelForQuestionAnswering
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+# Logger — configured centrally by log_config.py
+logger = logging.getLogger("CLAUSE.extraction")
 
 # Model configuration
 MODEL_NAME = "Rakib/roberta-base-on-cuad"
@@ -241,7 +240,7 @@ class ClauseExtractor:
                 device=1 if device == "cuda" else -1,  # -1 for CPU, 1 for first GPU
                 return_tensors=False
             )
-            logger.info("✓ QA pipeline initialized successfully")
+            logger.info("[OK] QA pipeline initialized successfully")
         except Exception as e:
             logger.error(f"Failed to initialize QA pipeline: {e}")
             raise
@@ -357,7 +356,9 @@ class ClauseExtractor:
             >>> for clause, data in results.items():
             ...     print(f"{clause}: {data['Status']}")
         """
-        logger.info(f"Extracting {len(detected_clauses)} clauses from contract")
+        import time
+        total = len(detected_clauses)
+        logger.info(f"Extracting {total} clauses from contract ({len(contract_text):,} chars)")
         
         # Validate inputs
         if not contract_text or not contract_text.strip():
@@ -369,16 +370,17 @@ class ClauseExtractor:
             return {} if return_dict else []
         
         results = []
+        t_total = time.perf_counter()
         
         # Process each detected clause
-        for clause_name in detected_clauses:
+        for idx, clause_name in enumerate(detected_clauses, 1):
             if clause_name not in CUAD_CLAUSE_QUESTIONS:
-                logger.warning(f"Unknown clause type: {clause_name}")
+                logger.warning(f"[{idx}/{total}] Unknown clause type: {clause_name}")
                 continue
             
             question = CUAD_CLAUSE_QUESTIONS[clause_name]
             
-            logger.debug(f"Processing clause: {clause_name}")
+            t0 = time.perf_counter()
             
             # Extract the clause
             result = self.extract_clause(
@@ -388,9 +390,21 @@ class ClauseExtractor:
                 confidence_threshold=confidence_threshold
             )
             
+            elapsed = time.perf_counter() - t0
+            status_icon = "+" if result.status == "PRESENT" else "-"
+            logger.info(
+                f"  [{idx}/{total}] {status_icon} {clause_name}: "
+                f"{result.status} (conf={result.confidence:.4f}, {elapsed:.2f}s)"
+            )
+            
             results.append(result)
         
-        logger.info(f"✓ Extraction complete. Found {sum(1 for r in results if r.status == 'PRESENT')}/{len(results)} clauses")
+        total_time = time.perf_counter() - t_total
+        present = sum(1 for r in results if r.status == 'PRESENT')
+        logger.info(
+            f"[OK] Extraction complete: {present}/{len(results)} clauses PRESENT "
+            f"(total: {total_time:.1f}s, avg: {total_time/max(len(results),1):.2f}s/clause)"
+        )
         
         # Convert to desired output format
         if return_dict:

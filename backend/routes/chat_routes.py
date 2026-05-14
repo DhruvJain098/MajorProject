@@ -1,9 +1,13 @@
+import logging
+import time
 from fastapi import APIRouter, HTTPException, Depends, status
 from typing import List
 from models import ChatCreate, ChatUpdate, ChatResponse, MessageCreate, MessageResponse, SendMessageResponse
 from auth import get_current_user
 from database import get_connection
 from rag import retrieve_relevant_chunks, generate_answer
+
+logger = logging.getLogger("CHAT")
 
 router = APIRouter(prefix="/chats", tags=["Chats"])
 
@@ -162,7 +166,8 @@ def send_message(chat_id: int, message: MessageCreate, user_id: int = Depends(ge
         user_msg = cursor.fetchone()
 
         # ── RAG: Retrieve relevant chunks from Supabase → Generate AI answer ──
-        relevant_chunks = retrieve_relevant_chunks(message.content, chat_id, top_k=3)
+        t_rag = time.perf_counter()
+        relevant_chunks = retrieve_relevant_chunks(message.content, chat_id, user_id, top_k=3)
 
         # Get recent chat history for context
         cursor.execute(
@@ -171,9 +176,14 @@ def send_message(chat_id: int, message: MessageCreate, user_id: int = Depends(ge
         )
         history = list(reversed(cursor.fetchall()))
 
-        print(f"[RAG] Sending {len(relevant_chunks)} chunks to Ollama...")
+        logger.info(
+            f"Sending {len(relevant_chunks)} chunks to Ollama "
+            f"(chat_id={chat_id}, history={len(history)} msgs)"
+        )
 
         ai_answer = generate_answer(message.content, relevant_chunks, history)
+        rag_time = time.perf_counter() - t_rag
+        logger.info(f"RAG pipeline complete in {rag_time:.1f}s")
 
         # Store AI message
         cursor.execute(

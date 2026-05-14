@@ -1,11 +1,15 @@
 import os
+import time
 import uuid
+import logging
 from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form, status
 from typing import List
 from models import DocumentResponse
 from auth import get_current_user
 from database import get_connection
 from rag import extract_text, chunk_text, store_chunks_supabase
+
+logger = logging.getLogger("DOC")
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
@@ -20,12 +24,16 @@ def upload_document(
     user_id: int = Depends(get_current_user)
 ):
     """Upload a document, extract text, chunk it, embed, and store in Supabase."""
+    t_start = time.perf_counter()
+
     # Validate file type
     allowed_extensions = [".pdf", ".docx", ".txt"]
     filename = file.filename
     ext = os.path.splitext(filename)[1].lower()
     if ext not in allowed_extensions:
         raise HTTPException(status_code=400, detail=f"Invalid format. Supported: {', '.join(allowed_extensions)}")
+
+    logger.info(f"Upload started: {filename} (chat_id={chat_id}, user_id={user_id})")
 
     conn = get_connection()
     cursor = conn.cursor(dictionary=True)
@@ -45,6 +53,9 @@ def upload_document(
         with open(file_path, "wb") as f:
             f.write(content)
 
+        file_size_kb = len(content) / 1024
+        logger.info(f"File saved: {unique_name} ({file_size_kb:.1f} KB)")
+
         # Store metadata in MySQL
         cursor.execute(
             "INSERT INTO documents (chat_id, user_id, filename, file_path, status) VALUES (%s, %s, %s, %s, %s)",
@@ -52,17 +63,22 @@ def upload_document(
         )
         conn.commit()
         doc_id = cursor.lastrowid
+        logger.info(f"DB record created: doc #{doc_id}")
 
         # ── RAG: Extract text → chunk → embed → store in Supabase ──
         try:
-            print(f"[RAG] Processing document #{doc_id}: {filename}")
+            t_extract = time.perf_counter()
             raw_text = extract_text(file_path)
-            print(f"[RAG] Extracted {len(raw_text)} chars")
+            extract_time = time.perf_counter() - t_extract
+
+            t_chunk = time.perf_counter()
             chunks = chunk_text(raw_text, chunk_size=500, overlap=50)
-            print(f"[RAG] Created {len(chunks)} chunks")
+            chunk_time = time.perf_counter() - t_chunk
 
             # Store chunks + embeddings in Supabase
+            t_store = time.perf_counter()
             store_chunks_supabase(chunks, filename, chat_id, user_id)
+            store_time = time.perf_counter() - t_store
 
             # Update status to processed
             cursor.execute(
@@ -70,7 +86,12 @@ def upload_document(
                 ("processed", doc_id)
             )
             conn.commit()
-            print(f"[RAG] Document #{doc_id} fully processed — chunks in Supabase")
+
+            logger.info(
+                f"RAG pipeline complete for doc #{doc_id}: "
+                f"extract={extract_time:.2f}s, chunk={chunk_time:.3f}s, "
+                f"store={store_time:.2f}s"
+            )
 
             # ── CLAUSE EXTRACTION (async background thread) ──
             import threading
@@ -81,7 +102,7 @@ def upload_document(
                 daemon=True,
             )
             thread.start()
-            print(f"[CLAUSE] Background extraction started for doc #{doc_id}")
+            logger.info(f"Background clause extraction thread started for doc #{doc_id}")
 
             # Add a system message about the successful processing
             cursor.execute(
@@ -94,7 +115,7 @@ def upload_document(
             conn.commit()
 
         except Exception as proc_err:
-            print(f"[RAG] ERROR processing doc #{doc_id}: {proc_err}")
+            logger.error(f"RAG processing FAILED for doc #{doc_id}: {proc_err}", exc_info=True)
             # Processing failed but upload is saved
             cursor.execute(
                 "UPDATE documents SET status = %s WHERE id = %s",
@@ -110,11 +131,16 @@ def upload_document(
 
         cursor.execute("SELECT * FROM documents WHERE id = %s", (doc_id,))
         doc = cursor.fetchone()
+
+        total_time = time.perf_counter() - t_start
+        logger.info(f"Upload response sent for doc #{doc_id} (total: {total_time:.2f}s)")
+
         return doc
     except HTTPException:
         raise
     except Exception as e:
         conn.rollback()
+        logger.error(f"Upload failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         cursor.close()

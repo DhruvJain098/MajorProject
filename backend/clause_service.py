@@ -8,10 +8,11 @@ Async wrapper around the CUAD ClauseExtractor that:
 """
 
 import logging
+import time
 import threading
 from typing import Optional
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("CLAUSE")
 
 # ── Singleton model holder ──
 _extractor_instance = None
@@ -24,10 +25,12 @@ def _get_extractor():
     if _extractor_instance is None:
         with _extractor_lock:
             if _extractor_instance is None:
-                logger.info("[CLAUSE] Loading ClauseExtractor model (first use)...")
+                logger.info("Loading ClauseExtractor model (first use)...")
+                t0 = time.perf_counter()
                 from clause_extraction import ClauseExtractor
                 _extractor_instance = ClauseExtractor()
-                logger.info("[CLAUSE] ✓ ClauseExtractor model loaded")
+                elapsed = time.perf_counter() - t0
+                logger.info(f"[OK] ClauseExtractor model loaded in {elapsed:.1f}s")
     return _extractor_instance
 
 
@@ -48,23 +51,46 @@ def run_clause_extraction(
     from database import get_connection
     from rag import store_chunks_supabase
 
+    t_start = time.perf_counter()
+
     try:
-        logger.info(f"[CLAUSE] Starting extraction for doc #{doc_id}")
+        logger.info(
+            f"Starting extraction for doc #{doc_id} "
+            f"(chat={chat_id}, user={user_id}, text={len(raw_text):,} chars)"
+        )
 
         extractor = _get_extractor()
 
         # Extract all 41 clause types
         all_clause_names = list(CUAD_CLAUSE_QUESTIONS.keys())
+        total_clauses = len(all_clause_names)
+        logger.info(f"Extracting {total_clauses} clause types from doc #{doc_id}")
+
+        t_extract = time.perf_counter()
         results = extractor.extract_clauses(
             contract_text=raw_text,
             detected_clauses=all_clause_names,
             confidence_threshold=confidence_threshold,
             return_dict=True,
         )
+        extract_time = time.perf_counter() - t_extract
 
-        logger.info(f"[CLAUSE] Extracted {len(results)} clause types for doc #{doc_id}")
+        present_count = sum(1 for d in results.values() if d["Status"] == "PRESENT")
+        logger.info(
+            f"Extraction complete for doc #{doc_id}: "
+            f"{present_count}/{len(results)} clauses PRESENT ({extract_time:.1f}s)"
+        )
+
+        # Log each PRESENT clause
+        for clause_name, data in results.items():
+            if data["Status"] == "PRESENT":
+                logger.info(
+                    f"  [+] {clause_name}: confidence={data['Confidence']:.4f}, "
+                    f"text={data['Extracted Text'][:100]}..."
+                )
 
         # ── Store in MySQL ──
+        t_db = time.perf_counter()
         conn = get_connection()
         cursor = conn.cursor()
         try:
@@ -93,25 +119,26 @@ def run_clause_extraction(
                     )
 
             conn.commit()
-            present_count = sum(
-                1 for d in results.values() if d["Status"] == "PRESENT"
-            )
+            db_time = time.perf_counter() - t_db
             logger.info(
-                f"[CLAUSE] Stored {len(results)} clauses ({present_count} PRESENT) "
-                f"in MySQL for doc #{doc_id}"
+                f"Stored {len(results)} clauses in MySQL for doc #{doc_id} ({db_time:.2f}s)"
             )
 
             # ── Enrich Supabase RAG with clause embeddings ──
             if clause_chunks:
+                t_rag = time.perf_counter()
                 store_chunks_supabase(
                     clause_chunks,
                     f"clauses_doc{doc_id}",
                     chat_id,
                     user_id,
                 )
+                rag_time = time.perf_counter() - t_rag
                 logger.info(
-                    f"[CLAUSE] Stored {len(clause_chunks)} clause embeddings in Supabase"
+                    f"Stored {len(clause_chunks)} clause embeddings in Supabase ({rag_time:.2f}s)"
                 )
+            else:
+                logger.info("No PRESENT clauses to store in Supabase RAG")
 
             # ── Add system message about clause extraction ──
             cursor.execute(
@@ -119,7 +146,7 @@ def run_clause_extraction(
                 (
                     chat_id,
                     "ai",
-                    f"📋 Clause extraction complete — found {present_count} "
+                    f"[INFO] Clause extraction complete -- found {present_count} "
                     f"clause(s) across {len(results)} types analyzed. "
                     f"Switch to the Clauses tab to view details.",
                 ),
@@ -128,16 +155,25 @@ def run_clause_extraction(
 
         except Exception as db_err:
             conn.rollback()
-            logger.error(f"[CLAUSE] DB error for doc #{doc_id}: {db_err}")
+            logger.error(f"DB error for doc #{doc_id}: {db_err}", exc_info=True)
             raise
         finally:
             cursor.close()
             conn.close()
 
-        logger.info(f"[CLAUSE] ✓ Extraction complete for doc #{doc_id}")
+        total_time = time.perf_counter() - t_start
+        logger.info(
+            f"[OK] Clause extraction pipeline complete for doc #{doc_id} -- "
+            f"{present_count} PRESENT, total time: {total_time:.1f}s "
+            f"(extract={extract_time:.1f}s, db={db_time:.2f}s)"
+        )
 
     except Exception as e:
-        logger.error(f"[CLAUSE] Extraction failed for doc #{doc_id}: {e}")
+        total_time = time.perf_counter() - t_start
+        logger.error(
+            f"Extraction FAILED for doc #{doc_id} after {total_time:.1f}s: {e}",
+            exc_info=True,
+        )
         # Store error message in chat
         try:
             from database import get_connection as gc
@@ -155,4 +191,4 @@ def run_clause_extraction(
             cur2.close()
             conn2.close()
         except Exception:
-            pass
+            logger.error("Failed to store error message in chat", exc_info=True)
